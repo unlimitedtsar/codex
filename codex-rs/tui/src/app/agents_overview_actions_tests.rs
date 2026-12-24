@@ -17,8 +17,24 @@ use core_test_support::streaming_sse::start_streaming_sse_server;
 use pretty_assertions::assert_eq;
 use tokio::time::timeout;
 
-#[tokio::test]
-async fn pin_action_updates_shared_section_state() -> Result<()> {
+#[test]
+fn pin_action_updates_shared_section_state() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(pin_action_updates_shared_section_state_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn pin_action_updates_shared_section_state_impl() -> Result<()> {
     let mut app = make_test_app().await;
     crate::app::test_support::use_modal_agents_overview(&mut app);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -110,8 +126,25 @@ async fn pin_action_updates_shared_section_state() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
-async fn failed_archive_preflight_resumes_only_unresolved_tools() -> Result<()> {
+#[test]
+fn failed_archive_preflight_resumes_only_unresolved_tools() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap()
+                .block_on(Box::pin(failed_archive_preflight_resumes_only_unresolved_tools_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn failed_archive_preflight_resumes_only_unresolved_tools_impl() -> Result<()> {
     use codex_app_server_client::CloudOperation;
     use codex_app_server_protocol::ServerRequestResolvedNotification;
     use serde_json::json;
@@ -207,8 +240,24 @@ async fn failed_archive_preflight_resumes_only_unresolved_tools() -> Result<()> 
     Ok(())
 }
 
-#[tokio::test]
-async fn cloud_archive_preserves_attached_child_and_other_tasks() -> Result<()> {
+#[test]
+fn cloud_archive_preserves_attached_child_and_other_tasks() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(cloud_archive_preserves_attached_child_and_other_tasks_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn cloud_archive_preserves_attached_child_and_other_tasks_impl() -> Result<()> {
     use codex_app_server_client::AppServerClient;
     use codex_app_server_client::CloudClient;
     use codex_app_server_client::CloudOperation;
@@ -341,8 +390,24 @@ async fn cloud_archive_preserves_attached_child_and_other_tasks() -> Result<()> 
     Ok(())
 }
 
-#[tokio::test]
-async fn pin_completion_cancels_the_originating_backends_stale_refresh() -> Result<()> {
+#[test]
+fn pin_completion_cancels_the_originating_backends_stale_refresh() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(pin_completion_cancels_the_originating_backends_stale_refresh_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn pin_completion_cancels_the_originating_backends_stale_refresh_impl() -> Result<()> {
     let mut app = make_test_app().await;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let backend_id = BackendId::new();
@@ -379,8 +444,23 @@ async fn pin_completion_cancels_the_originating_backends_stale_refresh() -> Resu
     Ok(())
 }
 
-#[tokio::test]
-async fn archive_confirmation_number_keys_act_immediately() {
+#[test]
+fn archive_confirmation_number_keys_act_immediately() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(archive_confirmation_number_keys_act_immediately_impl()))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn archive_confirmation_number_keys_act_immediately_impl() {
     for key in ['1', '2'] {
         let (mut app, mut rx, _op_rx) = crate::app::tests::make_test_app_with_channels().await;
         let id = ThreadId::new();
@@ -417,8 +497,23 @@ async fn archive_confirmation_number_keys_act_immediately() {
     }
 }
 
-#[tokio::test]
-async fn lifecycle_shortcuts_target_filtered_task_in_any_state() {
+#[test]
+fn lifecycle_shortcuts_target_filtered_task_in_any_state() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(lifecycle_shortcuts_target_filtered_task_in_any_state_impl()))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn lifecycle_shortcuts_target_filtered_task_in_any_state_impl() {
     let mut app = make_test_app().await;
     let mut keymap = TuiKeymap::default();
     keymap.agents.archive = Some(KeybindingsSpec::One(KeybindingSpec("f5".into())));
@@ -479,8 +574,24 @@ async fn lifecycle_shortcuts_target_filtered_task_in_any_state() {
     }
 }
 
-#[tokio::test]
-async fn archiving_selects_the_next_displayed_task() -> Result<()> {
+#[test]
+fn archiving_selects_the_next_displayed_task() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(archiving_selects_the_next_displayed_task_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn archiving_selects_the_next_displayed_task_impl() -> Result<()> {
     for action in [AgentsOverviewAction::Archive, AgentsOverviewAction::Delete] {
         let mut selections = Vec::new();
         for grouping in [
@@ -654,8 +765,24 @@ fn finish_cloud_archive(call: CloudCommand, id: ThreadId) {
     call.response.send(Ok(Ok(serde_json::json!({})))).unwrap();
 }
 
-#[tokio::test]
-async fn archiving_local_task_keeps_cloud_chat_and_page_in_flight() -> Result<()> {
+#[test]
+fn archiving_local_task_keeps_cloud_chat_and_page_in_flight() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(archiving_local_task_keeps_cloud_chat_and_page_in_flight_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn archiving_local_task_keeps_cloud_chat_and_page_in_flight_impl() -> Result<()> {
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let foreign = BackendId::new();
@@ -784,8 +911,24 @@ impl App {
     }
 }
 
-#[tokio::test]
-async fn local_archives_finish_while_cloud_waits_for_login_and_for_its_reply() -> Result<()> {
+#[test]
+fn local_archives_finish_while_cloud_waits_for_login_and_for_its_reply() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(local_archives_finish_while_cloud_waits_for_login_and_for_its_reply_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn local_archives_finish_while_cloud_waits_for_login_and_for_its_reply_impl() -> Result<()> {
     let mut app = make_test_app().await;
     let mut local = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let owner = BackendId::new();
@@ -895,8 +1038,24 @@ async fn local_archives_finish_while_cloud_waits_for_login_and_for_its_reply() -
     Ok(())
 }
 
-#[tokio::test]
-async fn archive_completion_respects_backend_and_restored_children() -> Result<()> {
+#[test]
+fn archive_completion_respects_backend_and_restored_children() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(archive_completion_respects_backend_and_restored_children_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn archive_completion_respects_backend_and_restored_children_impl() -> Result<()> {
     let mut app = make_test_app().await;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     app.bind_test_backend(app_server.backend_id());
@@ -943,8 +1102,25 @@ async fn archive_completion_respects_backend_and_restored_children() -> Result<(
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
-async fn quit_during_cloud_login_waits_for_the_confirmed_archive() -> Result<()> {
+#[test]
+fn quit_during_cloud_login_waits_for_the_confirmed_archive() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap()
+                .block_on(Box::pin(quit_during_cloud_login_waits_for_the_confirmed_archive_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn quit_during_cloud_login_waits_for_the_confirmed_archive_impl() -> Result<()> {
     let mut app = make_test_app().await;
     let owner = BackendId::new();
     let (mut cloud, mut commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
@@ -975,8 +1151,25 @@ async fn quit_during_cloud_login_waits_for_the_confirmed_archive() -> Result<()>
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
-async fn resume_all_lists_the_other_backend_while_cloud_waits_for_voice_reset() -> Result<()> {
+#[test]
+fn resume_all_lists_the_other_backend_while_cloud_waits_for_voice_reset() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap()
+                .block_on(Box::pin(resume_all_lists_the_other_backend_while_cloud_waits_for_voice_reset_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn resume_all_lists_the_other_backend_while_cloud_waits_for_voice_reset_impl() -> Result<()> {
     let mut app = make_test_app().await;
     // A remote app server without a directory override opens Resume on All.
     let (other, mut other_calls, _other_events) =
@@ -1040,8 +1233,25 @@ async fn resume_all_lists_the_other_backend_while_cloud_waits_for_voice_reset() 
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
-async fn archiving_a_cloud_row_requires_its_connected_login() -> Result<()> {
+#[test]
+fn archiving_a_cloud_row_requires_its_connected_login() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap()
+                .block_on(Box::pin(archiving_a_cloud_row_requires_its_connected_login_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn archiving_a_cloud_row_requires_its_connected_login_impl() -> Result<()> {
     use Login::*;
 
     enum Login {
@@ -1149,8 +1359,23 @@ async fn archiving_a_cloud_row_requires_its_connected_login() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn external_removals_preserve_adjacent_selection() {
+#[test]
+fn external_removals_preserve_adjacent_selection() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(external_removals_preserve_adjacent_selection_impl()))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn external_removals_preserve_adjacent_selection_impl() {
     for grouping in [
         AgentsOverviewGrouping::Project,
         AgentsOverviewGrouping::Directory,
@@ -1249,8 +1474,24 @@ async fn external_removals_preserve_adjacent_selection() {
     }
 }
 
-#[tokio::test]
-async fn hiding_tasks_keeps_selection_adjacent_in_display_order() -> Result<()> {
+#[test]
+fn hiding_tasks_keeps_selection_adjacent_in_display_order() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(hiding_tasks_keeps_selection_adjacent_in_display_order_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn hiding_tasks_keeps_selection_adjacent_in_display_order_impl() -> Result<()> {
     let (mut app, mut rx, _op_rx) = crate::app::tests::make_test_app_with_channels().await;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -1381,8 +1622,24 @@ async fn hiding_tasks_keeps_selection_adjacent_in_display_order() -> Result<()> 
     Ok(())
 }
 
-#[tokio::test]
-async fn hiding_rename_target_does_not_transfer_draft_to_neighbor() -> Result<()> {
+#[test]
+fn hiding_rename_target_does_not_transfer_draft_to_neighbor() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(hiding_rename_target_does_not_transfer_draft_to_neighbor_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn hiding_rename_target_does_not_transfer_draft_to_neighbor_impl() -> Result<()> {
     let (mut app, mut rx, _op_rx) = crate::app::tests::make_test_app_with_channels().await;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -1436,8 +1693,25 @@ async fn hiding_rename_target_does_not_transfer_draft_to_neighbor() -> Result<()
     Ok(())
 }
 
-#[tokio::test]
-async fn hidden_task_stays_hidden_through_activity_and_seed_until_explicit_resume() -> Result<()> {
+#[test]
+fn hidden_task_stays_hidden_through_activity_and_seed_until_explicit_resume() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(
+                    hidden_task_stays_hidden_through_activity_and_seed_until_explicit_resume_impl(),
+                ))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+async fn hidden_task_stays_hidden_through_activity_and_seed_until_explicit_resume_impl() -> Result<()> {
     let (mut app, mut rx, _op_rx) = crate::app::tests::make_test_app_with_channels().await;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let backend_id = app_server.backend_id();
@@ -1524,8 +1798,24 @@ async fn hidden_task_stays_hidden_through_activity_and_seed_until_explicit_resum
     Ok(())
 }
 
-#[tokio::test]
-async fn rejected_delete_preserves_a_live_attachment_and_draft() -> Result<()> {
+#[test]
+fn rejected_delete_preserves_a_live_attachment_and_draft() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(rejected_delete_preserves_a_live_attachment_and_draft_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn rejected_delete_preserves_a_live_attachment_and_draft_impl() -> Result<()> {
     let (mut app, _rx, _op_rx) = crate::app::tests::make_test_app_with_channels().await;
     app.config.ephemeral = true;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
@@ -1557,8 +1847,24 @@ async fn rejected_delete_preserves_a_live_attachment_and_draft() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn lifecycle_removes_background_and_current_tasks_without_losing_the_dashboard() -> Result<()>
+#[test]
+fn lifecycle_removes_background_and_current_tasks_without_losing_the_dashboard() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(lifecycle_removes_background_and_current_tasks_without_losing_the_dashboard_impl()))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn lifecycle_removes_background_and_current_tasks_without_losing_the_dashboard_impl() -> Result<()>
 {
     for (action, snapshot, attach_child) in [
         (AgentsOverviewAction::Archive, "archive_task", false),
@@ -2000,8 +2306,23 @@ async fn lifecycle_removes_background_and_current_tasks_without_losing_the_dashb
     Ok(())
 }
 
-#[tokio::test]
-async fn fork_shortcut_respects_metadata_editing() {
+#[test]
+fn fork_shortcut_respects_metadata_editing() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(fork_shortcut_respects_metadata_editing_impl()))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn fork_shortcut_respects_metadata_editing_impl() {
     let (app, mut rx, _) = crate::app::tests::make_test_app_with_channels().await;
     let target = ThreadId::new();
     let mut view = app.agents_overview_view(

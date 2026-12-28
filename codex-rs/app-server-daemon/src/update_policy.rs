@@ -37,7 +37,10 @@ async fn updates_allowed(home: &std::path::Path, overrides: LoaderOverrides) -> 
         .as_ref()
         .and_then(|features| features.entries.get(Feature::DaemonUpdates.key()))
         .copied()
-        .unwrap_or(true))
+        // SCF is a source-pinned fork. Never let an absent managed policy opt the
+        // daemon into upstream self-updates; an administrator must explicitly
+        // allow updates for the locally packaged fork.
+        .unwrap_or(false))
 }
 
 #[cfg(test)]

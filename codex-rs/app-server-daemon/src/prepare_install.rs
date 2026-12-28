@@ -43,6 +43,8 @@ pub(super) async fn prepare(daemon: &Daemon, settings: &DaemonSettings) -> Resul
 }
 
 /// Select this CLI's complete package and pin it, restarting only a running daemon.
+/// This explicit local repair remains available when managed policy disables
+/// automatic and production-channel daemon updates.
 /// Returns None when the user cancels without changing the installation.
 pub async fn update_from_cli(
     confirm: impl FnOnce(&InstallRequest) -> Result<bool>,
@@ -51,7 +53,6 @@ pub async fn update_from_cli(
     #[cfg(windows)]
     crate::backend::windows::ensure_not_elevated()?;
     let daemon = Daemon::from_environment()?;
-    crate::update_policy::ensure_allowed(&daemon).await?;
     let settings = daemon.load_settings().await?;
     let source = InstallContext::current().package_layout.as_ref();
     if !Box::pin(prepare_from_package(
@@ -212,8 +213,10 @@ async fn prepare_from_package(
     } else {
         None // Initial startup already holds the operation lock.
     };
+    // An explicit, confirmed replacement from the currently running local CLI
+    // repairs or pins that package. It is not an automatic production update,
+    // so the managed daemon-update policy must not block it.
     let current_settings = if mode == InstallMode::Replace {
-        crate::update_policy::ensure_allowed(daemon).await?;
         Some(daemon.load_settings().await?)
     } else {
         None
@@ -324,9 +327,6 @@ async fn prepare_from_package(
         release = releases.join(&name);
     }
     if !installed {
-        if mode == InstallMode::Replace {
-            crate::update_policy::ensure_allowed(daemon).await?;
-        }
         // Check both PID namespaces under the locks before publishing: even
         // creating the release can make a dangling selection live again.
         for (pid, updater) in [
@@ -405,7 +405,6 @@ async fn prepare_from_package(
         crate::backend::windows::ensure_detached_launch(&release.join(entrypoint))?;
     }
     if mode == InstallMode::Replace && installed {
-        crate::update_policy::ensure_allowed(daemon).await?;
         let stopped = async {
             crate::backend::pid_update_loop_backend(daemon.backend_paths(settings))
                 .stop()

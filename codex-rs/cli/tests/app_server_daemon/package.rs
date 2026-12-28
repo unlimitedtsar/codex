@@ -128,6 +128,18 @@ fn packaged_daemon_launch(action: &str, initial: InitialDaemon) -> Result<()> {
         let original = initial_current.canonicalize()?;
         let original_pid = daemon.pid(initial_pid_file)?;
         let settings_before = std::fs::read(state.join("settings.json"))?;
+        if initial == InitialDaemon::Missing {
+            let online_update = daemon
+                .command()
+                .args(["app-server", "daemon", "update"])
+                .output()?;
+            assert!(!online_update.status.success());
+            assert!(
+                String::from_utf8_lossy(&online_update.stderr)
+                    .contains("Daemon updates are disabled by managed policy")
+            );
+            assert_eq!(daemon.pid(initial_pid_file)?, original_pid);
+        }
         let refused = daemon
             .command()
             .args(["app-server", "daemon", "update", "--from-cli"])

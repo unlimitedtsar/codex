@@ -22,7 +22,10 @@ pub(super) struct TestDaemon {
 
 impl TestDaemon {
     pub(super) fn new() -> Result<Self> {
-        let home = tempfile::Builder::new().tempdir_in("/tmp")?;
+        let temp_root = std::env::var_os("CODEX_TEST_TMPDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+        let home = tempfile::Builder::new().tempdir_in(temp_root)?;
         let codex = codex_utils_cargo_bin::cargo_bin("codex")?;
         let codex_source = std::fs::canonicalize(&codex)?;
         let target = if cfg!(target_os = "macos") {

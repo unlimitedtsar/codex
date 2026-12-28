@@ -59,13 +59,17 @@ default. Edit `CODEX_HOME/app-server-daemon/settings.json` to change this:
 Positive minute intervals have no configured cap. `daemon restart` applies the
 enabled state; the next updater wait reads a new interval. The preference does
 not affect an explicit `codex update` command or `daemon update`. Administrators
-can prohibit both automatic and explicit daemon updates through managed
+can prohibit automatic and production-channel daemon updates through managed
 `requirements.toml` (or local MDM policy; cloud-delivered requirements cannot set this flag):
 
 ```toml
 [features]
 daemon_updates = false
 ```
+
+An explicit, confirmed `daemon update --from-cli` remains available to pin or
+repair the daemon from the complete local CLI package. It does not enable
+automatic or production-channel updates.
 
 `daemon update` selects the latest stable release, even with automatic updates
 disabled. It also returns pinned or local managed packages to production update

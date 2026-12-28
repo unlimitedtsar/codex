@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 use std::time::Instant;
 
 use tokio::sync::RwLock;
@@ -69,6 +70,74 @@ struct DirectToolTiming {
 enum ToolDispatchError {
     Call(FunctionCallError),
     Aborted(ToolAbort),
+}
+
+const MINISTRAL_REASONING_MODEL: &str = "ministral-3-8b-reasoning-2512";
+const MAX_IDENTICAL_DIRECT_TOOL_CALLS: u8 = 2;
+
+#[derive(Clone, PartialEq)]
+struct DirectToolCallSignature {
+    tool_name: codex_tools::ToolName,
+    payload: ToolPayload,
+}
+
+#[derive(Default)]
+struct DirectToolLoopGuard {
+    state: StdMutex<DirectToolLoopGuardState>,
+}
+
+#[derive(Default)]
+struct DirectToolLoopGuardState {
+    previous: Option<DirectToolCallSignature>,
+    consecutive: u8,
+}
+
+enum DirectToolAdmission {
+    Allow,
+    Block,
+    Stop,
+}
+
+impl DirectToolLoopGuard {
+    fn admit(&self, call: &ToolCall) -> DirectToolAdmission {
+        let signature = DirectToolCallSignature {
+            tool_name: call.tool_name.clone(),
+            payload: call.payload.clone(),
+        };
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if state.previous.as_ref() == Some(&signature) {
+            state.consecutive = state.consecutive.saturating_add(1);
+        } else {
+            state.previous = Some(signature);
+            state.consecutive = 1;
+        }
+        match state.consecutive {
+            0..=MAX_IDENTICAL_DIRECT_TOOL_CALLS => DirectToolAdmission::Allow,
+            count if count == MAX_IDENTICAL_DIRECT_TOOL_CALLS + 1 => DirectToolAdmission::Block,
+            _ => DirectToolAdmission::Stop,
+        }
+    }
+}
+
+fn guards_repeated_direct_calls(model_slug: &str, source: &ToolCallSource) -> bool {
+    matches!(
+        source,
+        ToolCallSource::Direct | ToolCallSource::DirectPlaintextMessage
+    ) && model_slug
+        .to_ascii_lowercase()
+        .contains(MINISTRAL_REASONING_MODEL)
+}
+
+fn is_repeatable_polling_tool(tool_name: &codex_tools::ToolName) -> bool {
+    matches!(
+        tool_name.name.as_str(),
+        "write_stdin"
+            | "wait"
+            | "wait_agent"
+            | "request_user_input"
+            | "get_goal"
+            | "list_agents"
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -196,6 +265,30 @@ impl ToolCallRuntime {
         cancellation_token: CancellationToken,
         call_state: Arc<ToolCallState>,
     ) -> impl std::future::Future<Output = Result<AnyToolResult, FunctionCallError>> {
+        if call.encrypted_function_args.is_none()
+            && guards_repeated_direct_calls(&step_context.settings.model_info.slug, &source)
+            && !is_repeatable_polling_tool(&call.tool_name)
+        {
+            let guard = step_context
+                .turn
+                .extension_data
+                .get_or_init(DirectToolLoopGuard::default);
+            match guard.admit(&call) {
+                DirectToolAdmission::Allow => {}
+                DirectToolAdmission::Block => {
+                    return Either::Left(std::future::ready(Err(FunctionCallError::Blocked(
+                        "Repeated identical tool call blocked after two attempts. Use the existing tool result and provide the final response, or change the tool arguments before retrying."
+                            .to_string(),
+                    ))));
+                }
+                DirectToolAdmission::Stop => {
+                    return Either::Left(std::future::ready(Err(FunctionCallError::Fatal(
+                        "Ministral repeated an identical direct tool call after the retry was blocked; stopping this turn to prevent an infinite tool loop."
+                            .to_string(),
+                    ))));
+                }
+            }
+        }
         if let Err(err) =
             call_state
                 .invocation
@@ -689,6 +782,110 @@ mod tests {
     use pretty_assertions::assert_eq;
     use tokio::sync::Notify;
     use tracing_test::internal::MockWriter;
+
+    fn direct_call(tool_name: &str, call_id: &str, arguments: &str) -> ToolCall {
+        ToolCall {
+            tool_name: ToolName::plain(tool_name),
+            call_id: call_id.into(),
+            payload: ToolPayload::Function {
+                arguments: arguments.to_string(),
+            },
+            encrypted_function_args: None,
+            native_call: None,
+        }
+    }
+
+    #[test]
+    fn direct_tool_loop_guard_allows_two_then_blocks_then_stops() {
+        let guard = DirectToolLoopGuard::default();
+
+        for ordinal in 1..=4 {
+            let call = direct_call(
+                "exec_command",
+                &format!("call-{ordinal}"),
+                r#"{"cmd":"pwd"}"#,
+            );
+            let admission = guard.admit(&call);
+            match ordinal {
+                1 | 2 => assert!(matches!(admission, DirectToolAdmission::Allow)),
+                3 => assert!(matches!(admission, DirectToolAdmission::Block)),
+                4 => assert!(matches!(admission, DirectToolAdmission::Stop)),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn direct_tool_loop_guard_uses_name_and_payload_but_not_call_id() {
+        let guard = DirectToolLoopGuard::default();
+
+        assert!(matches!(
+            guard.admit(&direct_call("exec_command", "first", r#"{"cmd":"pwd"}"#)),
+            DirectToolAdmission::Allow
+        ));
+        assert!(matches!(
+            guard.admit(&direct_call("exec_command", "second", r#"{"cmd":"ls"}"#)),
+            DirectToolAdmission::Allow
+        ));
+        assert!(matches!(
+            guard.admit(&direct_call("write_stdin", "third", r#"{"cmd":"ls"}"#)),
+            DirectToolAdmission::Allow
+        ));
+        for call_id in ["fourth", "fifth"] {
+            assert!(matches!(
+                guard.admit(&direct_call("exec_command", call_id, r#"{"cmd":"pwd"}"#)),
+                DirectToolAdmission::Allow
+            ));
+        }
+        assert!(matches!(
+            guard.admit(&direct_call("exec_command", "sixth", r#"{"cmd":"pwd"}"#)),
+            DirectToolAdmission::Block
+        ));
+    }
+
+    #[test]
+    fn repeated_tool_guard_exempts_polling_and_elicitation_tools() {
+        for tool_name in [
+            "write_stdin",
+            "wait",
+            "wait_agent",
+            "request_user_input",
+            "get_goal",
+            "list_agents",
+        ] {
+            assert!(
+                is_repeatable_polling_tool(&ToolName::plain(tool_name)),
+                "{tool_name} must remain repeatable"
+            );
+        }
+        assert!(!is_repeatable_polling_tool(&ToolName::plain(
+            "exec_command"
+        )));
+    }
+
+    #[test]
+    fn repeated_tool_guard_is_scoped_to_ministral_direct_calls() {
+        assert!(!guards_repeated_direct_calls(
+            "gpt-6.1-sol",
+            &ToolCallSource::Direct
+        ));
+        let model_slug = "Local-Ministral-3-8B-Reasoning-2512-Q5_K_M.gguf";
+        assert!(guards_repeated_direct_calls(
+            model_slug,
+            &ToolCallSource::Direct
+        ));
+        assert!(guards_repeated_direct_calls(
+            model_slug,
+            &ToolCallSource::DirectPlaintextMessage
+        ));
+        assert!(!guards_repeated_direct_calls(
+            model_slug,
+            &ToolCallSource::CodeMode {
+                cell_id: "cell".to_string(),
+                runtime_tool_call_id: "runtime-call".to_string(),
+            }
+        ));
+    }
 
     #[test]
     fn tool_path_invalidation_respects_trust_and_namespace() {

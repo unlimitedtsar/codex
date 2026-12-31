@@ -253,6 +253,7 @@ async fn new_config(
         model_context_window: None,
         model_auto_compact_token_limit: None,
         model_auto_compact_token_limit_scope: AutoCompactTokenLimitScope::Total,
+        scf_rolling_summary: None,
         model_post_turn_compact_threshold_percent: 0,
         async_compaction_threshold_percent: 65,
         model_provider_id,

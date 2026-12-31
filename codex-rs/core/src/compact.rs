@@ -1,4 +1,5 @@
 use crate::context::UserGoalUpdate;
+use crate::rolling_summary;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
@@ -63,7 +64,9 @@ use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_rollout_trace::InferenceTraceContext;
+use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::approx_token_count;
+use codex_utils_output_truncation::truncate_text;
 use tracing::error;
 
 pub use codex_prompts::SUMMARIZATION_PROMPT;
@@ -170,6 +173,176 @@ pub(crate) async fn run_compact_task(
     )
     .await?;
     Ok(())
+}
+
+/// Refresh an append-only, model-visible SCF checkpoint. This is separate from
+/// ordinary compaction: no earlier transcript item is replaced or discarded.
+pub(crate) async fn run_rolling_summary_task(
+    sess: &Arc<Session>,
+    step_context: &Arc<StepContext>,
+    trigger_delta_tokens: i64,
+    summary_max_tokens: i64,
+    tail_budget_tokens: i64,
+) -> CodexResult<bool> {
+    for _ in 0..2 {
+        match run_rolling_summary_attempt(
+            sess,
+            step_context,
+            trigger_delta_tokens,
+            summary_max_tokens,
+            tail_budget_tokens,
+        )
+        .await?
+        {
+            RollingSummaryAttempt::NotDue => return Ok(false),
+            RollingSummaryAttempt::Installed => return Ok(true),
+            RollingSummaryAttempt::Stale => continue,
+        }
+    }
+    Err(CodexErr::Stream(
+        "SCF rolling checkpoint raced with new input twice; retry the turn".to_string(),
+    ))
+}
+
+enum RollingSummaryAttempt {
+    NotDue,
+    Installed,
+    Stale,
+}
+
+async fn run_rolling_summary_attempt(
+    sess: &Arc<Session>,
+    step_context: &Arc<StepContext>,
+    trigger_delta_tokens: i64,
+    summary_max_tokens: i64,
+    tail_budget_tokens: i64,
+) -> CodexResult<RollingSummaryAttempt> {
+    let history = sess.clone_history().await;
+    let items = history.annotated_items();
+    let latest = rolling_summary::latest_summary_index(items);
+    let delta_tokens = rolling_summary::delta_tokens_since_summary(items, latest);
+    let tail_tokens = rolling_summary::tail_tokens_since_summary(items, latest);
+    if delta_tokens == 0
+        || (delta_tokens < trigger_delta_tokens
+            && tail_tokens.saturating_add(1_024) < tail_budget_tokens)
+    {
+        return Ok(RollingSummaryAttempt::NotDue);
+    }
+    let source_version = history.history_version();
+    let normalized = history
+        .clone()
+        .for_prompt_annotated(
+            &step_context.settings.model_info.input_modalities,
+            sess.services.image_store.as_ref(),
+        )
+        .await;
+    let start = rolling_summary::latest_summary_index(&normalized).unwrap_or_else(|| {
+        normalized
+            .iter()
+            .position(|item| crate::context_manager::is_user_turn_boundary(&item.item))
+            .unwrap_or(normalized.len())
+    });
+    let mut input = normalized
+        .into_iter()
+        .skip(start)
+        .map(ResponseItemEnvelope::into_item)
+        .collect::<Vec<_>>();
+    let instruction = format!(
+        "Create the next cumulative SCF rolling checkpoint from the previous checkpoint and the new conversation after it. Preserve the active coding task, verified facts, decisions, changed files, failing tests, and exact next steps. Do not answer the user or call tools. Keep the checkpoint under {summary_max_tokens} tokens."
+    );
+    input.push(ResponseItem::Message {
+        id: None,
+        role: "user".to_string(),
+        content: vec![ContentItem::InputText { text: instruction }],
+        status: None,
+        encrypted_content: None,
+        phase: None,
+        internal_chat_message_metadata_passthrough: None,
+    });
+    let base_instructions = sess.get_prompt_base_instructions().await;
+    let compactor_tokens = input
+        .iter()
+        .map(crate::context_manager::estimate_item_token_count)
+        .fold(
+            i64::try_from(approx_token_count(&base_instructions.text)).unwrap_or(i64::MAX),
+            i64::saturating_add,
+        );
+    // The local model has a 36K physical window. Leave room for chat-template
+    // overhead and the generated checkpoint; never ask it to summarize data
+    // that the server would have to silently truncate.
+    if compactor_tokens.saturating_add(summary_max_tokens) > 32_000 {
+        return Err(CodexErr::InvalidRequest(
+            "SCF rolling checkpoint input is too large to summarize within the local model window"
+                .to_string(),
+        ));
+    }
+    let prompt = Arc::new(Prompt {
+        input,
+        base_instructions,
+        prompt_cache_ttl: step_context.turn.prompt_cache_ttl,
+        cyber_access_program: step_context.turn.cyber_access_program,
+        saved_program: step_context.turn.extension_data.get(),
+        retry_route: step_context.turn.extension_data.get(),
+        ..Default::default()
+    });
+    let metadata = CompactionTurnMetadata::new(
+        CompactionTrigger::Auto,
+        CompactionReason::ContextLimit,
+        CompactionImplementation::Responses,
+        CompactionPhase::MidTurn,
+    );
+    let responses_metadata = sess
+        .compaction_responses_metadata(step_context, metadata)
+        .await;
+    let mut client_session = sess.services.model_client.new_session();
+    let mut request = crate::hook_runtime::sampling::SamplingRequest::new(
+        codex_hooks::SamplingKind::ForegroundCompaction,
+    );
+    let response = drain_to_completed(
+        &mut request,
+        sess,
+        step_context,
+        &mut client_session,
+        &responses_metadata,
+        &prompt,
+        CompactionPhase::MidTurn,
+        /*record_output*/ false,
+    )
+    .await?;
+    let Some(summary) = get_last_assistant_message_from_turn(response.output.iter()) else {
+        return Err(CodexErr::Stream(
+            "SCF rolling checkpoint returned no summary".to_string(),
+        ));
+    };
+    if summary.trim().is_empty() {
+        return Err(CodexErr::Stream(
+            "SCF rolling checkpoint returned an empty summary".to_string(),
+        ));
+    }
+    let bounded = truncate_text(
+        &summary,
+        TruncationPolicy::Tokens(usize::try_from(summary_max_tokens).unwrap_or(usize::MAX)),
+    );
+    let checkpoint = rolling_summary::checkpoint_text(&bounded);
+    let item: ResponseItem = ContextualUserFragment::into(CompactionSummary::new(checkpoint));
+    let installed = sess
+        .record_rolling_summary_if_history_unchanged(
+            &step_context.turn,
+            &step_context.settings.model_info,
+            item,
+            source_version,
+        )
+        .await
+        .map_err(|error| {
+            CodexErr::Stream(format!(
+                "SCF rolling checkpoint could not be persisted: {error}"
+            ))
+        })?;
+    Ok(if installed {
+        RollingSummaryAttempt::Installed
+    } else {
+        RollingSummaryAttempt::Stale
+    })
 }
 
 async fn run_compact_task_inner(
@@ -365,6 +538,8 @@ async fn run_compact_task_inner_impl(
                 &responses_metadata,
                 &prompt,
                 compaction_metadata.phase(),
+                /*record_output*/
+                !matches!(compaction_metadata.phase(), CompactionPhase::PostTurn),
             )
             .await;
             if budget_audio
@@ -903,7 +1078,8 @@ async fn drain_to_completed(
     client_session: &mut ModelClientSession,
     responses_metadata: &CodexResponsesMetadata,
     prompt: &Arc<Prompt>,
-    phase: CompactionPhase,
+    _phase: CompactionPhase,
+    record_output: bool,
 ) -> CodexResult<CompactionResponse> {
     let turn_context = step_context.turn.as_ref();
     let mut includes_reasoning = turn_context.model_info().use_responses_lite;
@@ -959,7 +1135,7 @@ async fn drain_to_completed(
                 usage_metadata,
                 ..
             }) => {
-                if !matches!(phase, CompactionPhase::PostTurn) {
+                if record_output {
                     for item in std::mem::take(&mut output) {
                         sess.record_annotated_conversation_items(
                             turn_context,

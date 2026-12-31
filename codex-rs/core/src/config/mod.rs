@@ -36,6 +36,7 @@ use codex_config::config_toml::ProjectConfig;
 use codex_config::config_toml::RealtimeAudioConfig;
 use codex_config::config_toml::RealtimeConfig;
 use codex_config::config_toml::ResponseProcessMode;
+use codex_config::config_toml::RollingSummaryConfig;
 use codex_config::config_toml::ThreadStoreToml;
 use codex_config::config_toml::validate_model_providers;
 use codex_config::loader::load_config_layers_state;
@@ -752,6 +753,9 @@ pub struct Config {
     /// Controls whether `model_auto_compact_token_limit` applies to the full
     /// active context or only tokens after the carried compaction-window prefix.
     pub model_auto_compact_token_limit_scope: AutoCompactTokenLimitScope,
+
+    /// Opt-in local rolling summary; separate from the model's physical context limit.
+    pub scf_rolling_summary: Option<RollingSummaryConfig>,
 
     /// Percentage of the usable context window that triggers turn-end compaction.
     /// Zero disables turn-end compaction.
@@ -3710,6 +3714,23 @@ impl Config {
                 "model_post_turn_compact_threshold_percent must be between 0 and 100",
             ));
         }
+        if let Some(rolling) = cfg.scf_rolling_summary.as_ref()
+            && (rolling.trigger_delta_tokens <= 0
+                || rolling.summary_max_tokens <= 0
+                || rolling.tail_budget_tokens <= 0
+                || rolling.request_cap_tokens <= 0
+                || rolling
+                    .summary_max_tokens
+                    .checked_add(rolling.trigger_delta_tokens)
+                    .and_then(|n| n.checked_add(1_024))
+                    .is_none_or(|n| n > rolling.tail_budget_tokens)
+                || rolling.tail_budget_tokens >= rolling.request_cap_tokens)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "scf_rolling_summary requires positive limits, summary + delta + 1024 <= tail, and tail < request cap",
+            ));
+        }
         let async_compaction_threshold_percent = cfg.features.as_ref()
             .and_then(|features| features.async_compaction.as_ref())
             .and_then(|feature| match feature {
@@ -4466,6 +4487,27 @@ impl Config {
             })?
             .clone();
 
+        if cfg.scf_rolling_summary.as_ref().is_some_and(|rolling| rolling.enabled) {
+            let loopback = model_provider
+                .base_url
+                .as_deref()
+                .and_then(|base_url| url::Url::parse(base_url).ok())
+                .filter(|url| url.scheme() == "http")
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .is_some_and(|host| {
+                    host.eq_ignore_ascii_case("localhost")
+                        || host
+                            .parse::<std::net::IpAddr>()
+                            .is_ok_and(|address| address.is_loopback())
+                });
+            if !loopback {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "scf_rolling_summary is only supported for a loopback model provider",
+                ));
+            }
+        }
+
         let shell_environment_policy = ShellEnvironmentPolicy::from(cfg.shell_environment_policy);
         let allow_login_shell = cfg.allow_login_shell.unwrap_or(true);
 
@@ -5021,6 +5063,7 @@ impl Config {
             model_auto_compact_token_limit_scope: cfg
                 .model_auto_compact_token_limit_scope
                 .unwrap_or_default(),
+            scf_rolling_summary: cfg.scf_rolling_summary,
             model_post_turn_compact_threshold_percent: cfg
                 .model_post_turn_compact_threshold_percent
                 .unwrap_or_default(),

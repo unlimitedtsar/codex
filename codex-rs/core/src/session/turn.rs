@@ -304,7 +304,17 @@ pub(crate) async fn run_turn(
             Ok(_) => Err(unsupported_uploaded_audio_error()),
         };
     }
-    let auto_compaction_enabled = sess.allows_auto_compaction();
+    let rolling_summary_enabled = turn_context
+        .config
+        .scf_rolling_summary
+        .as_ref()
+        .is_some_and(|config| {
+            config.enabled
+                && crate::rolling_summary::is_loopback_provider(
+                    turn_context.provider.info().base_url.as_deref(),
+                )
+        });
+    let auto_compaction_enabled = sess.allows_auto_compaction() && !rolling_summary_enabled;
     let auto_summarization_enabled =
         auto_compaction_enabled && !turn_context.config.features.enabled(Feature::TokenBudget);
     if crate::guardian::is_basic_session_source(&turn_context.session_source) {
@@ -549,7 +559,7 @@ pub(crate) async fn run_turn(
         .await;
     }
 
-    if super::async_compaction::enabled(&sess, &turn_context) {
+    if !rolling_summary_enabled && super::async_compaction::enabled(&sess, &turn_context) {
         let token_status = super::context_window::context_window_token_status(
             sess.as_ref(),
             turn_context.as_ref(),
@@ -769,6 +779,19 @@ pub(crate) async fn run_turn(
             sess.record_reasoning_effort_override(step_context.as_ref())
                 .await;
 
+            if rolling_summary_enabled
+                && let Some(config) = turn_context.config.scf_rolling_summary.as_ref()
+            {
+                crate::compact::run_rolling_summary_task(
+                    &sess,
+                    &step_context,
+                    config.trigger_delta_tokens,
+                    config.summary_max_tokens,
+                    config.tail_budget_tokens,
+                )
+                .await?;
+            }
+
             // Construct the input that we will send to the model.
             let sampling_request_input = SamplingInput::capture(&sess, &turn_context)
                 .instrument(trace_span!("run_turn.prepare_sampling_request_input"))
@@ -870,20 +893,22 @@ pub(crate) async fn run_turn(
                 let needs_follow_up = model_needs_follow_up || has_pending_input || resume_prompt;
                 let token_limit_reached = token_status.token_limit_reached;
 
-                super::async_compaction::maybe_start(
-                    &sess,
-                    &step_context,
-                    &world_state,
-                    if needs_follow_up {
-                        CompactionPhase::MidTurn
-                    } else {
-                        CompactionPhase::PostTurn
-                    },
-                    &cancellation_token,
-                    &token_status,
-                    client_session.turn_state_with_auth_owner(),
-                )
-                .await;
+                if !rolling_summary_enabled {
+                    super::async_compaction::maybe_start(
+                        &sess,
+                        &step_context,
+                        &world_state,
+                        if needs_follow_up {
+                            CompactionPhase::MidTurn
+                        } else {
+                            CompactionPhase::PostTurn
+                        },
+                        &cancellation_token,
+                        &token_status,
+                        client_session.turn_state_with_auth_owner(),
+                    )
+                    .await;
+                }
 
                 trace!(
                     turn_id = %turn_context.sub_id,
@@ -2230,6 +2255,20 @@ async fn run_sampling_request(
         if has_audio && !guardian {
             audio_recovery.prepare(&input.history, &projected);
         }
+        let projected = if let Some(config) = turn_context
+            .config
+            .scf_rolling_summary
+            .as_ref()
+            .filter(|config| {
+                config.enabled
+                    && crate::rolling_summary::is_loopback_provider(
+                        turn_context.provider.info().base_url.as_deref(),
+                    )
+            }) {
+            crate::rolling_summary::project_rolling_input(projected, config.request_cap_tokens)?
+        } else {
+            projected
+        };
         let mut responses_metadata = sess
             .responses_metadata(step_context.as_ref(), CodexResponsesRequestKind::Turn)
             .await;

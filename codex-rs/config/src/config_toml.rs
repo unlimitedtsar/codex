@@ -75,6 +75,32 @@ const RESERVED_MODEL_PROVIDER_IDS: [&str; 6] = [
 
 pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 32 * 1024;
 
+/// Opt-in, local-provider-only rolling summary settings for the SCF fork.
+/// These limits describe the logical session and summary cadence, not the
+/// model's physical context window.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct RollingSummaryConfig {
+    pub enabled: bool,
+    pub trigger_delta_tokens: i64,
+    pub summary_max_tokens: i64,
+    pub tail_budget_tokens: i64,
+    pub request_cap_tokens: i64,
+}
+
+impl Default for RollingSummaryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            trigger_delta_tokens: 8_192,
+            summary_max_tokens: 2_048,
+            tail_budget_tokens: 13_000,
+            request_cap_tokens: 377_000,
+        }
+    }
+}
+
 fn default_history() -> Option<History> {
     Some(History::default())
 }
@@ -194,6 +220,9 @@ pub struct ConfigToml {
     /// Controls whether the auto-compaction limit applies to the full context or
     /// only to tokens after the carried prefix in the current compaction window.
     pub model_auto_compact_token_limit_scope: Option<AutoCompactTokenLimitScope>,
+
+    /// Local-only rolling summary. Cloud providers continue using ordinary compaction.
+    pub scf_rolling_summary: Option<RollingSummaryConfig>,
 
     /// Percentage of the usable context window that triggers compaction after a final
     /// response. Existing auto-compaction limits still apply. Omitted or zero disables

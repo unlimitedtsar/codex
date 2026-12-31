@@ -437,6 +437,7 @@ impl Session {
             images,
             sealed_chunk.then_some(DurableRecord::RealtimeChunk),
             Some(origin),
+            /*expected_history_version*/ None,
         )
         .await
     }

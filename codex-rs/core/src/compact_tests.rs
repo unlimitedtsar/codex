@@ -24,6 +24,143 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use test_case::test_case;
 
+#[tokio::test]
+async fn rolling_summary_without_model_text_does_not_append_checkpoint() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let provider = ModelProviderInfo::create_openai_provider(Some(format!("{}/v1", server.uri())));
+    let (session, turn, _events) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::create_dummy_chatgpt_auth_for_testing(),
+        Vec::new(),
+        move |config| {
+            config.model = Some("gpt-5.2".to_string());
+            config.model_provider = provider;
+            config.model_provider.supports_websockets = false;
+        },
+    )
+    .await;
+    session
+        .record_conversation_items(
+            &turn,
+            turn.model_info(),
+            &[
+                user_message("Inspect this project"),
+                user_message("Continue the task"),
+            ],
+        )
+        .await;
+    let before = session.clone_history().await.annotated_items().to_vec();
+    let _mock = responses::mount_sse_once(
+        &server,
+        responses::sse(vec![responses::ev_completed("empty-checkpoint")]),
+    )
+    .await;
+    let step = session
+        .capture_step_context(turn, &tokio_util::sync::CancellationToken::new())
+        .await?;
+
+    let result = run_rolling_summary_task(&session, &step, 1, 128, 13_000).await;
+    assert!(result.is_err(), "an empty checkpoint must fail closed");
+    assert_eq!(
+        session.clone_history().await.annotated_items().to_vec(),
+        before
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rolling_summary_refreshes_from_previous_checkpoint_and_new_chunk() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let provider = ModelProviderInfo::create_openai_provider(Some(format!("{}/v1", server.uri())));
+    let (session, turn, _events) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::create_dummy_chatgpt_auth_for_testing(),
+        Vec::new(),
+        move |config| {
+            config.model = Some("gpt-5.2".to_string());
+            config.model_provider = provider;
+            config.model_provider.supports_websockets = false;
+        },
+    )
+    .await;
+    session
+        .record_conversation_items(&turn, turn.model_info(), &[user_message("Original task")])
+        .await;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_assistant_message("first-summary", "First decision"),
+                responses::ev_completed("first-checkpoint"),
+            ]),
+            responses::sse(vec![
+                responses::ev_assistant_message(
+                    "second-summary",
+                    "First decision, then second decision",
+                ),
+                responses::ev_completed("second-checkpoint"),
+            ]),
+        ],
+    )
+    .await;
+    let step = session
+        .capture_step_context(turn, &tokio_util::sync::CancellationToken::new())
+        .await?;
+
+    assert!(run_rolling_summary_task(&session, &step, 1, 128, 13_000).await?);
+    session
+        .record_conversation_items(
+            &step.turn,
+            step.turn.model_info(),
+            &[user_message("Second task chunk")],
+        )
+        .await;
+    assert!(run_rolling_summary_task(&session, &step, 1, 128, 13_000).await?);
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    let second_input = requests[1].message_input_texts("user");
+    assert!(
+        second_input
+            .iter()
+            .any(|text| text.contains("First decision"))
+    );
+    assert!(
+        second_input
+            .iter()
+            .any(|text| text.contains("Second task chunk"))
+    );
+    assert!(
+        !second_input
+            .iter()
+            .any(|text| text.contains("Original task"))
+    );
+    let history = session.clone_history().await;
+    let visible_text = history
+        .raw_items()
+        .filter_map(|item| match item {
+            ResponseItem::Message { content, .. } => content_items_to_text(content),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(visible_text.iter().any(|text| text == "Original task"));
+    assert!(
+        visible_text
+            .iter()
+            .any(|text| text.contains("First decision"))
+    );
+    assert!(
+        visible_text
+            .iter()
+            .any(|text| text.contains("First decision, then second decision"))
+    );
+    assert_eq!(
+        rolling_summary::latest_summary_index(history.annotated_items()),
+        Some(history.annotated_items().len() - 1),
+    );
+    Ok(())
+}
+
 #[test_case(true; "metadata enabled")]
 #[test_case(false; "metadata disabled after capture")]
 #[tokio::test]

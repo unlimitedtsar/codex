@@ -734,6 +734,17 @@ const MCP_PROGRESS_BACKLOG_LIMIT: usize = 8;
 const CYBER_VERIFY_URL: &str = "https://chatgpt.com/cyber";
 const CYBER_SAFETY_URL: &str = "https://developers.openai.com/codex/concepts/cyber-safety";
 
+#[derive(Debug)]
+struct RollingSummaryHistoryChanged;
+
+impl std::fmt::Display for RollingSummaryHistoryChanged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SCF rolling checkpoint source changed during generation")
+    }
+}
+
+impl std::error::Error for RollingSummaryHistoryChanged {}
+
 pub(crate) fn assign_missing_item_id(
     item: &mut ResponseItem,
     context_ids: &codex_thread_context_ids::ThreadContextIds,
@@ -4545,6 +4556,40 @@ impl Session {
         .await;
     }
 
+    /// Append a rolling checkpoint only if no input was accepted after its
+    /// summarization snapshot. The comparison and append share the history lock.
+    pub(crate) async fn record_rolling_summary_if_history_unchanged(
+        &self,
+        turn_context: &TurnContext,
+        model_info: &ModelInfo,
+        item: ResponseItem,
+        expected_history_version: u64,
+    ) -> std::io::Result<bool> {
+        match self
+            .record_prepared_items(
+                turn_context,
+                model_info,
+                vec![ResponseItemEnvelope::new(item)],
+                Vec::new(),
+                /*durable*/ None,
+                /*origin*/ None,
+                Some(expected_history_version),
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(error)
+                if error
+                    .get_ref()
+                    .and_then(|source| source.downcast_ref::<RollingSummaryHistoryChanged>())
+                    .is_some() =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     async fn record_prepared_conversation_items(
         &self,
         turn_context: &TurnContext,
@@ -4560,6 +4605,7 @@ impl Session {
             image_preparations,
             /*durable*/ None,
             /*origin*/ None,
+            /*expected_history_version*/ None,
         )
         .await
         .unwrap_or_default()
@@ -4577,6 +4623,7 @@ impl Session {
         image_preparations: Vec<ImagePreparationMetadata>,
         durable: Option<DurableRecord<'_>>,
         origin: Option<InputOrigin>,
+        expected_history_version: Option<u64>,
     ) -> std::io::Result<u64> {
         // Save the originating history budget for replay.
         // Preserve any existing tool-specific override.
@@ -4624,6 +4671,11 @@ impl Session {
         let mut pending_handoff = None;
         {
             let mut state = self.state.lock().await;
+            if expected_history_version
+                .is_some_and(|version| state.history.history_version() != version)
+            {
+                return Err(std::io::Error::other(RollingSummaryHistoryChanged));
+            }
             let pending_orders = turn_context
                 .extension_data
                 .get::<retained_context::PendingAssistantMessageOrders>();
@@ -6927,6 +6979,7 @@ impl Session {
                 realtime.as_ref().map(DurableRecord::RealtimeHandoff),
                 (!input.is_empty())
                     .then_some(InputOrigin::Accepted(metadata.native_realtime_origin)),
+                /*expected_history_version*/ None,
             )
             .await
         }

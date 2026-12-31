@@ -47,6 +47,7 @@ mod compact_remote_history;
 mod compact_remote_v2;
 mod compact_retained_tool_outputs;
 mod compact_token_budget;
+mod rolling_summary;
 mod thread_startup_metadata;
 pub use agent::control::GuardianRootEvidence;
 /// Catalog handle installed in each thread's extension data before startup callbacks.

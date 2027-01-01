@@ -10,7 +10,9 @@ distros. One distro or several use the same release selector:
   releases/<SCF-version>/         immutable complete packages
   config/
     managed-distros.json         enrolled distro names
-    provider/model templates     nonsecret shared defaults
+    profiles/*.config.toml        shared cloud model/provider settings
+    provider-defaults.json       bootstrap seed for new profiles
+    model_catalog.json           shared local-model metadata and base prompt
 ```
 
 Each distro keeps its own `~/.codex` sessions, daemon and credentials. Its
@@ -18,6 +20,91 @@ root-owned `/etc/codex-scf/shared-root` records the path as *that distro* sees
 it, and `/usr/local/bin/codex-scf` launches the selected shared binary. Never
 put API keys under `<shared-root>` or in this repository. The installer does
 not pull from upstream or replace an official `codex` command.
+
+## Reviewed local-model base instructions
+
+The reviewed Ministral base prompt lives in
+`assets/ministral-3-8b-reasoning-base-instructions.md`, with nonsecret model
+metadata in `assets/ministral-catalog-template.json`. When configuring that
+exact local model on a new shared root, setup seeds `config/model_catalog.json`
+once and points each distro at it. Setup never copies an existing distro catalog
+or overwrites an existing shared catalog.
+
+After reviewing a later prompt change, update an already installed shared
+catalog explicitly, once for all distros:
+
+```bash
+python3 scripts/install/scf_model_catalog.py \
+  --shared-root /mnt/d/wsl/codex-scf --sync-base
+```
+
+This changes only the matching model's `base_instructions` and backs up the
+previous catalog beside it. Keep custom catalog changes under review; ordinary
+setup preserves them. After active tasks finish, restart the managed daemon in
+each enrolled distro with `codex-scf app-server daemon restart`, then start a
+new Codex-SCF session so it loads the new instructions.
+
+## Shared agent profiles
+
+Place a nonsecret persona under `<shared-root>/profiles/<name>/` with a
+`profile.toml` containing `name = "<name>"` and
+`instructions_file = "developer_instructions.md"`, plus that Markdown file.
+The distro setup registers it as `~/.codex/<name>.config.toml` without changing
+the default agent or model/provider unless a shared default-agent selector is
+set. Select it with `codex-scf --profile <name>`
+(or `codex-scf exec --profile <name> "task"`). The generated profile includes
+the SCF local-model tool rules, then the persona text. Re-run the distro setup
+after editing the Markdown to refresh the generated profile. Copy the persona
+directory to the new machine's shared root before setup to make it available
+there. Do not run an ad hoc persona `load.sh` that rewrites the default
+`~/.codex/config.toml`; the setup registers profiles by name instead.
+
+To make an agent the default in every enrolled distro, run this once per distro
+after registration (using that distro's path to the shared root and fork clone):
+
+```bash
+python3 scripts/install/configure-scf-runtime.py \
+  --shared-root /mnt/d/wsl/codex-scf --set-default-agent dan
+```
+
+This stores the nonsecret selection in `config/default-agent-profile.json` and
+marks the managed `developer_instructions` in each distro's base config. Future
+distro setup reads the shared selector and restores the default without changing
+the model or provider. The command backs up an existing config before replacing
+its instructions. If a distro has different, unmarked custom instructions,
+ordinary setup preserves them; explicitly use `--set-default-agent` there to
+replace them. Re-run setup after changing the persona Markdown to refresh it.
+
+## Cloud model profiles and local keys
+
+Each shared `config/profiles/{gpt,gemini,deepseek}.config.toml` owns its model,
+provider endpoint and `env_key` name. For example, edit the shared Gemini file
+in one place (the installed profile is linked into each WSL distro):
+
+```toml
+model_provider = "gemini_api"
+model = "REPLACE_WITH_GEMINI_MODEL"
+
+[model_providers.gemini_api]
+name = "Gemini Responses Gateway"
+base_url = "https://gemini-gateway.example.invalid/v1"
+wire_api = "responses"
+env_key = "GEMINI_API_KEY"
+requires_openai_auth = false
+supports_websockets = false
+```
+
+Replace the model and endpoint with those supplied by a **Responses-compatible**
+gateway; the example URL cannot be used as-is. `env_key` names a variable, not
+its secret value. Put `GEMINI_API_KEY='...'` in each distro's protected
+`~/.config/codex-scf/local.env`, then restart its daemon if running. Select
+the shared profile with `codex-scf --profile gemini`; the base Dan instructions
+are inherited. The base `~/.codex/config.toml` normally keeps only the local
+provider. When a cloud provider is explicitly installed as the **bare CLI
+default**, setup mirrors its provider table into base config because this fork
+has no default-profile pointer; use `--profile` for the one-file cloud setup.
+`provider-defaults.json` is only a seed for new or incomplete profile files,
+not the place to edit an existing cloud endpoint.
 
 ## Requirements and building the package
 
@@ -74,7 +161,10 @@ distros. It refuses an existing different root or running mismatched daemon.
 Add credentials only in **each distro's** `~/.config/codex-scf/local.env`;
 protect that file with `chmod 600`. After adding or changing it, run
 `codex-scf app-server daemon restart` in that distro so the daemon inherits
-the new environment. Do not paste keys into the shared config.
+the new environment. Invoke this through the distro launcher
+(`/usr/local/bin/codex-scf`), never through the shared binary or its symlink:
+those paths bypass `local.env` and can start a daemon without the API key. Do
+not paste keys into the shared config.
 
 To add another distro later, use the same command with `-Distros @('NewDistro')`
 and **omit** `-PackageDir`. It joins the existing package; no second binary is

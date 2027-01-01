@@ -53,13 +53,22 @@ def run_check(codex: str, timeout: int, project: Path, source: str, count: int) 
     print(f"commands={commands}")
     if answer:
         print(f"answer={answer}")
+    # Accept both "5 tasks" and natural Vietnamese such as "số nhiệm vụ là 5".
+    # Remove the random filename first so digits in it cannot satisfy the count.
+    reported = answer.replace(source, "")
+    count_token = rf"(?<!\d){count}(?!\d)"
+    quantity = re.search(
+        rf"(?:{count_token}\s*(?:tasks?|nhiệm vụ)\b"
+        rf"|\b(?:tasks?|nhiệm vụ)\b[^\n]{{0,80}}?{count_token})",
+        reported,
+        re.IGNORECASE,
+    )
     passed = (
         returncode == 0
         and bool(commands)
         and any(source in command for command in commands)
         and source in answer
-        and re.search(rf"(?<!\d){count}(?!\d)\s+(?:tasks?|nhiệm vụ)\b", answer, re.IGNORECASE) is not None
-        and re.search(r"\bcó\b", answer, re.IGNORECASE) is not None
+        and quantity is not None
     )
     if not passed:
         print(f"stderr_tail={stderr[-500:]}")
